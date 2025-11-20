@@ -1,0 +1,1266 @@
+<?php
+/**
+ * نظام رفع الملفات الاحترافي المتقدم
+ * Professional Advanced File Upload System
+ * يدعم: رفع متعدد، تجزئة الملفات الضخمة، سحب وإفلات، معاينة، تقدم مباشر
+ */
+
+// إعدادات الأمان والتهيئة
+ini_set('display_errors', 1);
+error_reporting(E_ALL);
+session_start();
+
+// المجلد المستهدف لحفظ الملفات
+define('UPLOAD_DIR', __DIR__ . '/uploads/');
+define('CHUNK_DIR', __DIR__ . '/chunks/');
+define('MAX_FILE_SIZE', 5368709120); // 5GB
+define('CHUNK_SIZE', 2097152); // 2MB per chunk
+
+// إنشاء المجلدات إذا لم تكن موجودة
+if (!file_exists(UPLOAD_DIR)) {
+    mkdir(UPLOAD_DIR, 0755, true);
+}
+if (!file_exists(CHUNK_DIR)) {
+    mkdir(CHUNK_DIR, 0755, true);
+}
+
+// معالجة طلبات AJAX
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    header('Content-Type: application/json');
+    
+    // رفع ملف عادي (للملفات الصغيرة)
+    if (isset($_POST['action']) && $_POST['action'] === 'upload') {
+        $response = handleSimpleUpload();
+        echo json_encode($response);
+        exit;
+    }
+    
+    // رفع جزء من ملف (Chunk Upload)
+    if (isset($_POST['action']) && $_POST['action'] === 'chunk_upload') {
+        $response = handleChunkUpload();
+        echo json_encode($response);
+        exit;
+    }
+    
+    // دمج الأجزاء لتكوين الملف الكامل
+    if (isset($_POST['action']) && $_POST['action'] === 'merge_chunks') {
+        $response = mergeChunks();
+        echo json_encode($response);
+        exit;
+    }
+    
+    // الحصول على قائمة الملفات المرفوعة
+    if (isset($_POST['action']) && $_POST['action'] === 'get_files') {
+        $response = getUploadedFiles();
+        echo json_encode($response);
+        exit;
+    }
+    
+    // حذف ملف
+    if (isset($_POST['action']) && $_POST['action'] === 'delete_file') {
+        $response = deleteFile();
+        echo json_encode($response);
+        exit;
+    }
+}
+
+/**
+ * معالجة رفع الملفات العادية (للملفات الصغيرة)
+ */
+function handleSimpleUpload() {
+    if (!isset($_FILES['file'])) {
+        return ['success' => false, 'message' => 'لم يتم اختيار ملف'];
+    }
+    
+    $file = $_FILES['file'];
+    
+    if ($file['error'] !== UPLOAD_ERR_OK) {
+        return ['success' => false, 'message' => 'حدث خطأ أثناء الرفع: ' . $file['error']];
+    }
+    
+    $filename = sanitizeFilename($file['name']);
+    $destination = UPLOAD_DIR . $filename;
+    
+    // التحقق من وجود ملف بنفس الاسم
+    if (file_exists($destination)) {
+        $filename = addTimestampToFilename($filename);
+        $destination = UPLOAD_DIR . $filename;
+    }
+    
+    if (move_uploaded_file($file['tmp_name'], $destination)) {
+        return [
+            'success' => true,
+            'message' => 'تم رفع الملف بنجاح',
+            'filename' => $filename,
+            'size' => $file['size']
+        ];
+    }
+    
+    return ['success' => false, 'message' => 'فشل حفظ الملف'];
+}
+
+/**
+ * معالجة رفع أجزاء الملفات (Chunk Upload)
+ */
+function handleChunkUpload() {
+    if (!isset($_FILES['chunk']) || !isset($_POST['chunkIndex']) || !isset($_POST['totalChunks']) || !isset($_POST['fileId'])) {
+        return ['success' => false, 'message' => 'بيانات غير كاملة'];
+    }
+    
+    $chunk = $_FILES['chunk'];
+    $chunkIndex = intval($_POST['chunkIndex']);
+    $totalChunks = intval($_POST['totalChunks']);
+    $fileId = sanitizeFilename($_POST['fileId']);
+    
+    $chunkDir = CHUNK_DIR . $fileId . '/';
+    if (!file_exists($chunkDir)) {
+        mkdir($chunkDir, 0755, true);
+    }
+    
+    $chunkPath = $chunkDir . 'chunk_' . $chunkIndex;
+    
+    if (move_uploaded_file($chunk['tmp_name'], $chunkPath)) {
+        return [
+            'success' => true,
+            'message' => 'تم رفع الجزء ' . ($chunkIndex + 1) . ' من ' . $totalChunks,
+            'chunkIndex' => $chunkIndex
+        ];
+    }
+    
+    return ['success' => false, 'message' => 'فشل رفع الجزء'];
+}
+
+/**
+ * دمج أجزاء الملف لتكوين الملف الكامل
+ */
+function mergeChunks() {
+    if (!isset($_POST['fileId']) || !isset($_POST['filename']) || !isset($_POST['totalChunks'])) {
+        return ['success' => false, 'message' => 'بيانات غير كاملة'];
+    }
+    
+    $fileId = sanitizeFilename($_POST['fileId']);
+    $filename = sanitizeFilename($_POST['filename']);
+    $totalChunks = intval($_POST['totalChunks']);
+    
+    $chunkDir = CHUNK_DIR . $fileId . '/';
+    
+    if (!file_exists($chunkDir)) {
+        return ['success' => false, 'message' => 'لم يتم العثور على أجزاء الملف'];
+    }
+    
+    // التحقق من وجود جميع الأجزاء
+    for ($i = 0; $i < $totalChunks; $i++) {
+        if (!file_exists($chunkDir . 'chunk_' . $i)) {
+            return ['success' => false, 'message' => 'أجزاء الملف غير كاملة'];
+        }
+    }
+    
+    // التحقق من وجود ملف بنفس الاسم
+    $destination = UPLOAD_DIR . $filename;
+    if (file_exists($destination)) {
+        $filename = addTimestampToFilename($filename);
+        $destination = UPLOAD_DIR . $filename;
+    }
+    
+    // دمج الأجزاء
+    $finalFile = fopen($destination, 'wb');
+    
+    for ($i = 0; $i < $totalChunks; $i++) {
+        $chunkPath = $chunkDir . 'chunk_' . $i;
+        $chunk = fopen($chunkPath, 'rb');
+        stream_copy_to_stream($chunk, $finalFile);
+        fclose($chunk);
+        unlink($chunkPath); // حذف الجزء بعد الدمج
+    }
+    
+    fclose($finalFile);
+    rmdir($chunkDir); // حذف مجلد الأجزاء
+    
+    $fileSize = filesize($destination);
+    
+    return [
+        'success' => true,
+        'message' => 'تم رفع الملف بنجاح',
+        'filename' => $filename,
+        'size' => $fileSize
+    ];
+}
+
+/**
+ * الحصول على قائمة الملفات المرفوعة
+ */
+function getUploadedFiles() {
+    $files = [];
+    
+    if (is_dir(UPLOAD_DIR)) {
+        $items = scandir(UPLOAD_DIR);
+        foreach ($items as $item) {
+            if ($item != '.' && $item != '..' && is_file(UPLOAD_DIR . $item)) {
+                $files[] = [
+                    'name' => $item,
+                    'size' => filesize(UPLOAD_DIR . $item),
+                    'date' => date('Y-m-d H:i:s', filemtime(UPLOAD_DIR . $item))
+                ];
+            }
+        }
+    }
+    
+    return ['success' => true, 'files' => $files];
+}
+
+/**
+ * حذف ملف
+ */
+function deleteFile() {
+    if (!isset($_POST['filename'])) {
+        return ['success' => false, 'message' => 'لم يتم تحديد الملف'];
+    }
+    
+    $filename = sanitizeFilename($_POST['filename']);
+    $filepath = UPLOAD_DIR . $filename;
+    
+    if (file_exists($filepath) && unlink($filepath)) {
+        return ['success' => true, 'message' => 'تم حذف الملف بنجاح'];
+    }
+    
+    return ['success' => false, 'message' => 'فشل حذف الملف'];
+}
+
+/**
+ * تنظيف اسم الملف من الأحرف الخطرة
+ */
+function sanitizeFilename($filename) {
+    $filename = preg_replace('/[^a-zA-Z0-9._\-أ-ي]/', '_', $filename);
+    return $filename;
+}
+
+/**
+ * إضافة timestamp لاسم الملف لتجنب التكرار
+ */
+function addTimestampToFilename($filename) {
+    $info = pathinfo($filename);
+    $name = $info['filename'];
+    $ext = isset($info['extension']) ? '.' . $info['extension'] : '';
+    return $name . '_' . time() . $ext;
+}
+
+?>
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>نظام رفع الملفات الاحترافي | Professional File Upload System</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary: #6366f1;
+            --primary-dark: #4f46e5;
+            --secondary: #8b5cf6;
+            --success: #10b981;
+            --danger: #ef4444;
+            --warning: #f59e0b;
+            --dark: #1e293b;
+            --darker: #0f172a;
+            --light: #f8fafc;
+            --gray: #64748b;
+            --border: #e2e8f0;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: var(--dark);
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        .header {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            text-align: center;
+        }
+
+        .header h1 {
+            color: var(--primary);
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .header p {
+            color: var(--gray);
+            font-size: 1.1em;
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 30px;
+            margin-bottom: 30px;
+        }
+
+        @media (max-width: 1024px) {
+            .main-content {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .upload-section {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+
+        .section-title {
+            font-size: 1.8em;
+            margin-bottom: 25px;
+            color: var(--dark);
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .section-title::before {
+            content: '';
+            width: 5px;
+            height: 30px;
+            background: linear-gradient(180deg, var(--primary), var(--secondary));
+            border-radius: 10px;
+        }
+
+        .drop-zone {
+            border: 3px dashed var(--border);
+            border-radius: 15px;
+            padding: 60px 30px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: var(--light);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .drop-zone::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .drop-zone:hover {
+            border-color: var(--primary);
+            background: rgba(99, 102, 241, 0.05);
+        }
+
+        .drop-zone.drag-over {
+            border-color: var(--primary);
+            background: rgba(99, 102, 241, 0.1);
+            transform: scale(1.02);
+        }
+
+        .drop-zone.drag-over::before {
+            opacity: 0.1;
+        }
+
+        .drop-zone-content {
+            position: relative;
+            z-index: 1;
+        }
+
+        .upload-icon {
+            font-size: 4em;
+            color: var(--primary);
+            margin-bottom: 20px;
+            animation: float 3s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+
+        .drop-zone h3 {
+            font-size: 1.5em;
+            margin-bottom: 10px;
+            color: var(--dark);
+        }
+
+        .drop-zone p {
+            color: var(--gray);
+            font-size: 1em;
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            border-radius: 12px;
+            font-size: 1.1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(99, 102, 241, 0.4);
+            margin-top: 20px;
+            display: inline-block;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 25px rgba(99, 102, 241, 0.6);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        .btn-danger {
+            background: linear-gradient(135deg, var(--danger), #dc2626);
+            box-shadow: 0 4px 15px rgba(239, 68, 68, 0.4);
+        }
+
+        .btn-danger:hover {
+            box-shadow: 0 6px 25px rgba(239, 68, 68, 0.6);
+        }
+
+        .upload-queue {
+            margin-top: 30px;
+        }
+
+        .queue-item {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 15px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            transition: all 0.3s ease;
+        }
+
+        .queue-item:hover {
+            transform: translateX(-5px);
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+        }
+
+        .queue-item-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .file-name {
+            font-weight: 600;
+            color: var(--dark);
+            font-size: 1em;
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .file-size {
+            color: var(--gray);
+            font-size: 0.9em;
+            margin-left: 15px;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--primary), var(--secondary));
+            border-radius: 10px;
+            transition: width 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .progress-fill::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+            animation: shimmer 2s infinite;
+        }
+
+        @keyframes shimmer {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(100%); }
+        }
+
+        .status {
+            margin-top: 8px;
+            font-size: 0.9em;
+            color: var(--gray);
+        }
+
+        .status.success {
+            color: var(--success);
+            font-weight: 600;
+        }
+
+        .status.error {
+            color: var(--danger);
+            font-weight: 600;
+        }
+
+        .files-list {
+            margin-top: 20px;
+        }
+
+        .file-item {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 15px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            transition: all 0.3s ease;
+        }
+
+        .file-item:hover {
+            transform: translateX(-5px);
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+        }
+
+        .file-info {
+            flex: 1;
+        }
+
+        .file-item .file-name {
+            font-size: 1.1em;
+            margin-bottom: 5px;
+        }
+
+        .file-meta {
+            display: flex;
+            gap: 20px;
+            color: var(--gray);
+            font-size: 0.9em;
+        }
+
+        .delete-btn {
+            background: var(--danger);
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.3s ease;
+        }
+
+        .delete-btn:hover {
+            background: #dc2626;
+            transform: scale(1.05);
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .stat-card {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        .stat-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 40px rgba(0, 0, 0, 0.3);
+        }
+
+        .stat-value {
+            font-size: 2.5em;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 5px;
+        }
+
+        .stat-label {
+            color: var(--gray);
+            font-size: 1em;
+        }
+
+        .notification {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%) translateY(-100px);
+            background: white;
+            padding: 20px 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+            z-index: 1000;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            min-width: 300px;
+        }
+
+        .notification.show {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .notification.success {
+            border-right: 4px solid var(--success);
+        }
+
+        .notification.error {
+            border-right: 4px solid var(--danger);
+        }
+
+        .notification-icon {
+            font-size: 1.5em;
+        }
+
+        .notification.success .notification-icon {
+            color: var(--success);
+        }
+
+        .notification.error .notification-icon {
+            color: var(--danger);
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--gray);
+        }
+
+        .empty-state-icon {
+            font-size: 5em;
+            margin-bottom: 20px;
+            opacity: 0.3;
+        }
+
+        .loading {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top-color: white;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .features {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 30px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            margin-bottom: 30px;
+        }
+
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
+        }
+
+        .feature-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 15px;
+            padding: 20px;
+            background: var(--light);
+            border-radius: 12px;
+            transition: all 0.3s ease;
+        }
+
+        .feature-item:hover {
+            background: white;
+            transform: translateY(-3px);
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+        }
+
+        .feature-icon {
+            font-size: 2em;
+            color: var(--primary);
+        }
+
+        .feature-text h4 {
+            color: var(--dark);
+            margin-bottom: 5px;
+        }
+
+        .feature-text p {
+            color: var(--gray);
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <h1>🚀 نظام رفع الملفات الاحترافي</h1>
+            <p>سريع • آمن • قوي | يدعم الملفات الضخمة بتقنية التجزئة المتقدمة</p>
+        </div>
+
+        <!-- Stats -->
+        <div class="stats">
+            <div class="stat-card">
+                <div class="stat-value" id="totalFiles">0</div>
+                <div class="stat-label">إجمالي الملفات</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="totalSize">0 MB</div>
+                <div class="stat-label">الحجم الإجمالي</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="activeUploads">0</div>
+                <div class="stat-label">عمليات رفع نشطة</div>
+            </div>
+        </div>
+
+        <!-- Features -->
+        <div class="features">
+            <h2 class="section-title">المميزات الاحترافية</h2>
+            <div class="features-grid">
+                <div class="feature-item">
+                    <div class="feature-icon">⚡</div>
+                    <div class="feature-text">
+                        <h4>رفع سريع للغاية</h4>
+                        <p>تقنية متقدمة لرفع الملفات بأقصى سرعة ممكنة</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <div class="feature-icon">🔄</div>
+                    <div class="feature-text">
+                        <h4>تجزئة ذكية</h4>
+                        <p>رفع الملفات الضخمة بتقسيمها إلى أجزاء صغيرة</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <div class="feature-icon">📊</div>
+                    <div class="feature-text">
+                        <h4>تتبع مباشر</h4>
+                        <p>متابعة دقيقة لتقدم الرفع في الوقت الفعلي</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <div class="feature-icon">🎯</div>
+                    <div class="feature-text">
+                        <h4>سحب وإفلات</h4>
+                        <p>واجهة سهلة بتقنية السحب والإفلات</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <div class="feature-icon">🔒</div>
+                    <div class="feature-text">
+                        <h4>آمن ومحمي</h4>
+                        <p>تأمين كامل لجميع الملفات المرفوعة</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <div class="feature-icon">📱</div>
+                    <div class="feature-text">
+                        <h4>متجاوب</h4>
+                        <p>يعمل بكفاءة على جميع الأجهزة</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="main-content">
+            <!-- Upload Section -->
+            <div class="upload-section">
+                <h2 class="section-title">📤 رفع الملفات</h2>
+                
+                <div class="drop-zone" id="dropZone">
+                    <div class="drop-zone-content">
+                        <div class="upload-icon">☁️</div>
+                        <h3>اسحب الملفات هنا</h3>
+                        <p>أو انقر لاختيار الملفات من جهازك</p>
+                        <button class="btn" onclick="document.getElementById('fileInput').click()">
+                            اختيار الملفات
+                        </button>
+                    </div>
+                </div>
+                
+                <input type="file" id="fileInput" class="file-input" multiple>
+                
+                <div class="upload-queue" id="uploadQueue"></div>
+            </div>
+
+            <!-- Files List Section -->
+            <div class="upload-section">
+                <h2 class="section-title">📁 الملفات المرفوعة</h2>
+                <div class="files-list" id="filesList">
+                    <div class="empty-state">
+                        <div class="empty-state-icon">📭</div>
+                        <h3>لا توجد ملفات حتى الآن</h3>
+                        <p>ابدأ برفع ملفاتك الآن!</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div class="notification" id="notification">
+        <span class="notification-icon">✓</span>
+        <span id="notificationText"></span>
+    </div>
+
+    <script>
+        // المتغيرات العامة
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const uploadQueue = document.getElementById('uploadQueue');
+        const filesList = document.getElementById('filesList');
+        const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB
+        const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10MB
+        let activeUploads = 0;
+
+        // تهيئة الصفحة
+        document.addEventListener('DOMContentLoaded', function() {
+            loadUploadedFiles();
+            updateStats();
+        });
+
+        // معالجة السحب والإفلات
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('drag-over');
+        });
+
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('drag-over');
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('drag-over');
+            const files = e.dataTransfer.files;
+            handleFiles(files);
+        });
+
+        dropZone.addEventListener('click', () => {
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            handleFiles(e.target.files);
+        });
+
+        // معالجة الملفات المختارة
+        function handleFiles(files) {
+            Array.from(files).forEach(file => {
+                if (file.size > LARGE_FILE_THRESHOLD) {
+                    uploadLargeFile(file);
+                } else {
+                    uploadSmallFile(file);
+                }
+            });
+            fileInput.value = ''; // إعادة تعيين input
+        }
+
+        // رفع الملفات الصغيرة
+        function uploadSmallFile(file) {
+            const queueId = 'upload_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+            activeUploads++;
+            updateStats();
+
+            // إضافة إلى قائمة الانتظار
+            const queueItem = createQueueItem(file, queueId);
+            uploadQueue.appendChild(queueItem);
+
+            const formData = new FormData();
+            formData.append('action', 'upload');
+            formData.append('file', file);
+
+            const xhr = new XMLHttpRequest();
+
+            // تحديث التقدم
+            xhr.upload.addEventListener('progress', (e) => {
+                if (e.lengthComputable) {
+                    const percentComplete = (e.loaded / e.total) * 100;
+                    updateProgress(queueId, percentComplete);
+                }
+            });
+
+            // عند الانتهاء
+            xhr.addEventListener('load', () => {
+                if (xhr.status === 200) {
+                    const response = JSON.parse(xhr.responseText);
+                    if (response.success) {
+                        updateProgress(queueId, 100, 'success', response.message);
+                        showNotification(response.message, 'success');
+                        setTimeout(() => {
+                            removeQueueItem(queueId);
+                            activeUploads--;
+                            updateStats();
+                            loadUploadedFiles();
+                        }, 2000);
+                    } else {
+                        updateProgress(queueId, 0, 'error', response.message);
+                        activeUploads--;
+                        updateStats();
+                    }
+                }
+            });
+
+            // عند حدوث خطأ
+            xhr.addEventListener('error', () => {
+                updateProgress(queueId, 0, 'error', 'حدث خطأ في الاتصال');
+                activeUploads--;
+                updateStats();
+            });
+
+            xhr.open('POST', window.location.href);
+            xhr.send(formData);
+        }
+
+        // رفع الملفات الضخمة بالتجزئة
+        async function uploadLargeFile(file) {
+            const queueId = 'upload_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+            const fileId = 'file_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+            activeUploads++;
+            updateStats();
+
+            // إضافة إلى قائمة الانتظار
+            const queueItem = createQueueItem(file, queueId);
+            uploadQueue.appendChild(queueItem);
+
+            const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+            let uploadedChunks = 0;
+
+            try {
+                // رفع كل جزء
+                for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+                    const start = chunkIndex * CHUNK_SIZE;
+                    const end = Math.min(start + CHUNK_SIZE, file.size);
+                    const chunk = file.slice(start, end);
+
+                    await uploadChunk(chunk, chunkIndex, totalChunks, fileId);
+                    
+                    uploadedChunks++;
+                    const progress = (uploadedChunks / totalChunks) * 100;
+                    updateProgress(queueId, progress);
+                }
+
+                // دمج الأجزاء
+                updateProgress(queueId, 100, 'processing', 'جاري دمج الأجزاء...');
+                const mergeResult = await mergeChunks(fileId, file.name, totalChunks);
+
+                if (mergeResult.success) {
+                    updateProgress(queueId, 100, 'success', mergeResult.message);
+                    showNotification(mergeResult.message, 'success');
+                    setTimeout(() => {
+                        removeQueueItem(queueId);
+                        activeUploads--;
+                        updateStats();
+                        loadUploadedFiles();
+                    }, 2000);
+                } else {
+                    throw new Error(mergeResult.message);
+                }
+            } catch (error) {
+                updateProgress(queueId, 0, 'error', error.message || 'فشل رفع الملف');
+                showNotification(error.message || 'فشل رفع الملف', 'error');
+                activeUploads--;
+                updateStats();
+            }
+        }
+
+        // رفع جزء واحد
+        function uploadChunk(chunk, chunkIndex, totalChunks, fileId) {
+            return new Promise((resolve, reject) => {
+                const formData = new FormData();
+                formData.append('action', 'chunk_upload');
+                formData.append('chunk', chunk);
+                formData.append('chunkIndex', chunkIndex);
+                formData.append('totalChunks', totalChunks);
+                formData.append('fileId', fileId);
+
+                const xhr = new XMLHttpRequest();
+
+                xhr.addEventListener('load', () => {
+                    if (xhr.status === 200) {
+                        const response = JSON.parse(xhr.responseText);
+                        if (response.success) {
+                            resolve(response);
+                        } else {
+                            reject(new Error(response.message));
+                        }
+                    } else {
+                        reject(new Error('فشل رفع الجزء'));
+                    }
+                });
+
+                xhr.addEventListener('error', () => {
+                    reject(new Error('حدث خطأ في الاتصال'));
+                });
+
+                xhr.open('POST', window.location.href);
+                xhr.send(formData);
+            });
+        }
+
+        // دمج الأجزاء
+        function mergeChunks(fileId, filename, totalChunks) {
+            return new Promise((resolve, reject) => {
+                const formData = new FormData();
+                formData.append('action', 'merge_chunks');
+                formData.append('fileId', fileId);
+                formData.append('filename', filename);
+                formData.append('totalChunks', totalChunks);
+
+                const xhr = new XMLHttpRequest();
+
+                xhr.addEventListener('load', () => {
+                    if (xhr.status === 200) {
+                        const response = JSON.parse(xhr.responseText);
+                        resolve(response);
+                    } else {
+                        reject(new Error('فشل دمج الأجزاء'));
+                    }
+                });
+
+                xhr.addEventListener('error', () => {
+                    reject(new Error('حدث خطأ في الاتصال'));
+                });
+
+                xhr.open('POST', window.location.href);
+                xhr.send(formData);
+            });
+        }
+
+        // إنشاء عنصر في قائمة الانتظار
+        function createQueueItem(file, queueId) {
+            const div = document.createElement('div');
+            div.className = 'queue-item';
+            div.id = queueId;
+            div.innerHTML = `
+                <div class="queue-item-header">
+                    <span class="file-name" title="${file.name}">${file.name}</span>
+                    <span class="file-size">${formatFileSize(file.size)}</span>
+                </div>
+                <div class="progress-bar">
+                    <div class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div class="status">جاري الرفع...</div>
+            `;
+            return div;
+        }
+
+        // تحديث التقدم
+        function updateProgress(queueId, percent, status = null, message = null) {
+            const item = document.getElementById(queueId);
+            if (!item) return;
+
+            const progressFill = item.querySelector('.progress-fill');
+            const statusEl = item.querySelector('.status');
+
+            progressFill.style.width = percent + '%';
+
+            if (status) {
+                statusEl.className = 'status ' + status;
+            }
+
+            if (message) {
+                statusEl.textContent = message;
+            } else if (percent < 100) {
+                statusEl.textContent = `جاري الرفع... ${Math.round(percent)}%`;
+            }
+        }
+
+        // حذف عنصر من قائمة الانتظار
+        function removeQueueItem(queueId) {
+            const item = document.getElementById(queueId);
+            if (item) {
+                item.style.opacity = '0';
+                item.style.transform = 'translateX(100px)';
+                setTimeout(() => item.remove(), 300);
+            }
+        }
+
+        // تحميل الملفات المرفوعة
+        function loadUploadedFiles() {
+            const formData = new FormData();
+            formData.append('action', 'get_files');
+
+            fetch(window.location.href, {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    displayFiles(data.files);
+                    updateFileStats(data.files);
+                }
+            })
+            .catch(error => {
+                console.error('Error loading files:', error);
+            });
+        }
+
+        // عرض الملفات
+        function displayFiles(files) {
+            if (files.length === 0) {
+                filesList.innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-state-icon">📭</div>
+                        <h3>لا توجد ملفات حتى الآن</h3>
+                        <p>ابدأ برفع ملفاتك الآن!</p>
+                    </div>
+                `;
+                return;
+            }
+
+            filesList.innerHTML = files.map(file => `
+                <div class="file-item">
+                    <div class="file-info">
+                        <div class="file-name">${file.name}</div>
+                        <div class="file-meta">
+                            <span>📦 ${formatFileSize(file.size)}</span>
+                            <span>📅 ${file.date}</span>
+                        </div>
+                    </div>
+                    <button class="delete-btn" onclick="deleteFile('${file.name}')">
+                        🗑️ حذف
+                    </button>
+                </div>
+            `).join('');
+        }
+
+        // حذف ملف
+        function deleteFile(filename) {
+            if (!confirm('هل أنت متأكد من حذف هذا الملف؟')) {
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('action', 'delete_file');
+            formData.append('filename', filename);
+
+            fetch(window.location.href, {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    showNotification(data.message, 'success');
+                    loadUploadedFiles();
+                } else {
+                    showNotification(data.message, 'error');
+                }
+            })
+            .catch(error => {
+                showNotification('حدث خطأ في الاتصال', 'error');
+            });
+        }
+
+        // تحديث إحصائيات الملفات
+        function updateFileStats(files) {
+            const totalFiles = files.length;
+            const totalSize = files.reduce((sum, file) => sum + file.size, 0);
+
+            document.getElementById('totalFiles').textContent = totalFiles;
+            document.getElementById('totalSize').textContent = formatFileSize(totalSize);
+        }
+
+        // تحديث الإحصائيات
+        function updateStats() {
+            document.getElementById('activeUploads').textContent = activeUploads;
+        }
+
+        // عرض الإشعارات
+        function showNotification(message, type = 'success') {
+            const notification = document.getElementById('notification');
+            const notificationText = document.getElementById('notificationText');
+            const icon = notification.querySelector('.notification-icon');
+
+            notification.className = 'notification ' + type;
+            notificationText.textContent = message;
+            icon.textContent = type === 'success' ? '✓' : '✕';
+
+            notification.classList.add('show');
+
+            setTimeout(() => {
+                notification.classList.remove('show');
+            }, 3000);
+        }
+
+        // تنسيق حجم الملف
+        function formatFileSize(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+        }
+
+        // تحديث الإحصائيات كل 5 ثواني
+        setInterval(() => {
+            if (activeUploads === 0) {
+                loadUploadedFiles();
+            }
+        }, 5000);
+    </script>
+</body>
+</html>
+                

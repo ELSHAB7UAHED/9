@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+
+```html
+
+<html lang="ar">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>مركز رفع الملفات - UploadHub</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/react@18.0.0/umd/react.development.js"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18.0.0/umd/react-dom.development.js"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.js"></script>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700&display=swap');
+
+        
+
+        body {
+
+            font-family: 'Cairo', sans-serif;
+
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+
+        }
+
+        
+
+        .upload-area {
+
+            border: 2px dashed rgba(255, 255, 255, 0.3);
+
+            transition: all 0.3s ease;
+
+        }
+
+        
+
+        .upload-area:hover {
+
+            border-color: rgba(255, 255, 255, 0.5);
+
+            background-color: rgba(255, 255, 255, 0.05);
+
+        }
+
+        
+
+        .progress-bar {
+
+            height: 8px;
+
+            background: linear-gradient(90deg, #4facfe 0%, #00f2fe 100%);
+
+            border-radius: 4px;
+
+            transition: width 0.3s ease;
+
+        }
+
+        
+
+        .file-item {
+
+            animation: fadeInUp 0.5s ease forwards;
+
+        }
+
+        
+
+        @keyframes fadeInUp {
+
+            from {
+
+                opacity: 0;
+
+                transform: translateY(20px);
+
+            }
+
+            to {
+
+                opacity: 1;
+
+                transform: translateY(0);
+
+            }
+
+        }
+
+        
+
+        .loading-spinner {
+
+            border: 3px solid rgba(255, 255, 255, 0.3);
+
+            border-top: 3px solid white;
+
+            border-radius: 50%;
+
+            width: 24px;
+
+            height: 24px;
+
+            animation: spin 1s linear infinite;
+
+        }
+
+        
+
+        @keyframes spin {
+
+            0% { transform: rotate(0deg); }
+
+            100% { transform: rotate(360deg); }
+
+        }
+
+    </style>
+
+</head>
+
+<body class="min-h-screen text-white">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+
+        const { useState, useEffect } = React;
+
+        // Main App Component
+
+        function App() {
+
+            const [files, setFiles] = useState([]);
+
+            const [isDragging, setIsDragging] = useState(false);
+
+            const [uploadProgress, setUploadProgress] = useState({});
+
+            const [activeUploads, setActiveUploads] = useState(0);
+
+            // Handle file drop
+
+            const handleDrop = (e) => {
+
+                e.preventDefault();
+
+                setIsDragging(false);
+
+                
+
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+
+                    addFiles(Array.from(e.dataTransfer.files));
+
+                }
+
+            };
+
+            // Handle file selection
+
+            const handleFileSelect = (e) => {
+
+                if (e.target.files && e.target.files.length > 0) {
+
+                    addFiles(Array.from(e.target.files));
+
+                }
+
+            };
+
+            // Add files to state
+
+            const addFiles = (newFiles) => {
+
+                const updatedFiles = [...files];
+
+                
+
+                newFiles.forEach(file => {
+
+                    // Check for duplicate files
+
+                    if (!updatedFiles.some(f => f.name === file.name && f.size === file.size)) {
+
+                        updatedFiles.push({
+
+                            ...file,
+
+                            id: Date.now() + Math.random(),
+
+                            status: 'pending',
+
+                            progress: 0,
+
+                            chunks: [],
+
+                            chunkSize: 1024 * 1024 * 10, // 10MB per chunk
+
+                            uploadedChunks: 0,
+
+                            totalChunks: Math.ceil(file.size / (1024 * 1024 * 10))
+
+                        });
+
+                    }
+
+                });
+
+                
+
+                setFiles(updatedFiles);
+
+            };
+
+            // Remove file
+
+            const removeFile = (id) => {
+
+                setFiles(files.filter(file => file.id !== id));
+
+            };
+
+            // Upload file in chunks
+
+            const uploadFile = async (file) => {
+
+                try {
+
+                    const formData = new FormData();
+
+                    formData.append('fileName', file.name);
+
+                    formData.append('totalChunks', file.totalChunks);
+
+                    formData.append('chunkIndex', 0);
+
+                    
+
+                    // Read first chunk
+
+                    const chunk = file.slice(0, file.chunkSize);
+
+                    formData.append('fileChunk', chunk);
+
+                    
+
+                    // Start uploading chunks
+
+                    let currentChunk = 0;
+
+                    while (currentChunk < file.totalChunks) {
+
+                        formData.set('chunkIndex', currentChunk);
+
+                        
+
+                        // Create a new XMLHttpRequest for each chunk
+
+                        const xhr = new XMLHttpRequest();
+
+                        xhr.open('POST', 'upload.php', true);
+
+                        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+                        
+
+                        // Update progress
+
+                        xhr.upload.onprogress = (event) => {
+
+                            if (event.lengthComputable) {
+
+                                const progress = ((currentChunk * file.chunkSize + event.loaded) / file.size) * 100;
+
+                                setUploadProgress(prev => ({
+
+                                    ...prev,
+
+                                    [file.id]: progress
+
+                                }));
+
+                            }
+
+                        };
+
+                        
+
+                        // Handle response
+
+                        xhr.onload = () => {
+
+                            if (xhr.status === 200) {
+
+                                const response = JSON.parse(xhr.responseText);
+
+                                
+
+                                if (response.success) {
+
+                                    currentChunk++;
+
+                                    
+
+                                    if (currentChunk < file.totalChunks) {
+
+                                        // Continue with next chunk
+
+                                        const nextChunkStart = currentChunk * file.chunkSize;
+
+                                        const nextChunkEnd = Math.min(nextChunkStart + file.chunkSize, file.size);
+
+                                        const nextChunk = file.slice(nextChunkStart, nextChunkEnd);
+
+                                        
+
+                                        formData.set('chunkIndex', currentChunk);
+
+                                        formData.set('fileChunk', nextChunk);
+
+                                        xhr.send(formData);
+
+                                    } else {
+
+                                        // All chunks uploaded
+
+                                        setUploadProgress(prev => ({
+
+                                            ...prev,
+
+                                            [file.id]: 100
+
+                                        }));
+
+                                        
+
+                                        setTimeout(() => {
+
+                                            setFiles(prevFiles => 
+
+                                                prevFiles.map(f => 
+
+                                                    f.id === file.id ? {...f, status: 'completed'} : f
+
+                                                )
+
+                                            );
+
+                                        }, 500);
+
+                                    }
+
+                                } else {
+
+                                    throw new Error(response.message || 'Error uploading chunk');
+
+                                }
+
+                            } else {
+
+                                throw new Error('Server error');
+
+                            }
+
+                        };
+
+                        
+
+                        xhr.onerror = () => {
+
+                            throw new Error('Network error');
+
+                        };
+
+                        
+
+                        xhr.send(formData);
+
+                        break; // Break after sending the first request
+
+                    }
+
+                } catch (error) {
+
+                    console.error('Upload error:', error);
+
+                    setFiles(prevFiles => 
+
+                        prevFiles.map(f => 
+
+                            f.id === file.id ? {...f, status: 'failed', error: error.message} : f
+
+                        )
+
+                    );
+
+                }
+
+            };
+
+            // Handle file upload start
+
+            const handleUpload = (fileId) => {
+
+                const file = files.find(f => f.id === fileId);
+
+                if (file && file.status === 'pending') {
+
+                    setFiles(prevFiles => 
+
+                        prevFiles.map(f => 
+
+                            f.id === fileId ? {...f, status: 'uploading'} : f
+
+                        )
+
+                    );
+
+                    uploadFile(file);
+
+                }
+
+            };
+
+            return (
+
+                <div className="container mx-auto px-4 py-8 max-w-6xl">
+
+                    {/* Header */}
+
+                    <header className="text-center mb-12">
+
+                        <h1 className="text-4xl md:text-5xl font-bold mb-4">مركز رفع الملفات</h1>
+
+                        <p className="text-lg text-gray-200">استخدم أدواتنا المتقدمة لتحميل الملفات الكبيرة بسرعة وسهولة</p>
+
+                    </header>
+
+                    {/* Upload Area */}
+
+                    <div className="bg-white bg-opacity-10 backdrop-blur-sm rounded-xl p-8 mb-8">
+
+                        <div 
+
+                            className={`upload-area rounded-lg p-12 flex flex-col items-center justify-center cursor-pointer ${isDragging ? 'bg-blue-500 bg-opacity-20' : ''}`}
+
+                            onDragOver={(e) => e.preventDefault()}
+
+                            onDragEnter={() => setIsDragging(true)}
+
+                            onDragLeave={() => setIsDragging(false)}
+
+                            onDrop={handleDrop}
+
+                            onClick={() => document.getElementById('fileInput').click()}
+
+                        >
+
+                            <input 
+
+                                type="file" 
+
+                                id="fileInput" 
+
+                                className="hidden" 
+
+                                multiple 
+
+                                onChange={handleFileSelect}
+
+                            />
+
+                            <i className="fas fa-cloud-upload-alt text-6xl mb-4"></i>
+
+                            <h3 className="text-2xl font-semibold mb-2">اسحب وأفلت أو انقر هنا</h3>
+
+                            <p className="text-gray-300">لتحميل الملفات</p>
+
+                        </div>
+
+                    </div>
+
+                    {/* File List */}
+
+                    {files.length > 0 && (
+
+                        <div className="bg-white bg-opacity-10 backdrop-blur-sm rounded-xl p-6">
+
+                            <h2 className="text-2xl font-semibold mb-4">قائمة الملفات</h2>
+
+                            
+
+                            <div className="space-y-4">
+
+                                {files.map((file) => (
+
+                                    <div key={file.id} className="file-item bg-white bg-opacity-5 rounded-lg p-4">
+
+                                        <div className="flex items-center justify-between mb-2">
+
+                                            <div className="flex items-center space-x-3">
+
+                                                <i className="far fa-file text-2xl"></i>
+
+                                                <div>
+
+                                                    <p className="font-medium">{file.name}</p>
+
+                                                    <p className="text-sm text-gray-300">
+
+                                                        {(file.size / 1024 / 1024).toFixed(2)} MB • 
+
+                                                        {file.totalChunks} جزء
+
+                                                    </p>
+
+                                                </div>
+
+                                            </div>
+
+                                            <button 
+
+                                                onClick={() => removeFile(file.id)}
+
+                                                className="text-red-400 hover:text-red-300"
+
+                                            >
+
+                                                <i className="fas fa-trash"></i>
+
+                                            </button>
+
+                                        </div>
+
+                                        
+
+                                        {file.status === 'uploading' && (
+
+                                            <div className="mt-3">
+
+                                                <div className="w-full bg-gray-700 rounded-full h-2 mb-2">
+
+                                                    <div 
+
+                                                        className="progress-bar w-0" 
+
+                                                        style={{ width: `${uploadProgress[file.id] || 0}%` }}
+
+                                                    ></div>
+
+                                                </div>
+
+                                                <div className="flex justify-between text-sm">
+
+                                                    <span>{Math.round(uploadProgress[file.id] || 0)}%</span>
+
+                                                    <span>{file.uploadedChunks}/{file.totalChunks} أجزاء</span>
+
+                                                </div>
+
+                                            </div>
+
+                                        )}
+
+                                        
+
+                                        <div className="flex justify-end mt-3 space-x-2">
+
+                                            {file.status === 'pending' && (
+
+                                                <button 
+
+                                                    onClick={() => handleUpload(file.id)}
+
+                                                    className="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-md flex items-center space-x-2"
+
+                                                >
+
+                                                    <i className="fas fa-play"></i>
+
+                                                    <span>ابدأ التحميل</span>
+
+                                                </button>
+
+                                            )}
+
+                                            
+
+                                            {file.status === 'uploading' && (
+
+                                                <button 
+
+                                                    onClick={() => {}}
+
+                                                    className="bg-yellow-600 hover:bg-yellow-700 px-4 py-2 rounded-md flex items-center space-x-2"
+
+                                                >
+
+                                                    <div className="loading-spinner"></div>
+
+                                                    <span>جاري التحميل...</span>
+
+                                                </button>
+
+                                            )}
+
+                                            
+
+                                            {file.status === 'completed' && (
+
+                                                <button className="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-md flex items-center space-x-2">
+
+                                                    <i className="fas fa-check"></i>
+
+                                                    <span>تم التحميل</span>
+
+                                                </button>
+
+                                            )}
+
+                                            
+
+                                            {file.status === 'failed' && (
+
+                                                <button className="bg-red-600 hover:bg-red-700 px-4 py-2 rounded-md flex items-center space-x-2">
+
+                                                    <i className="fas fa-exclamation-triangle"></i>
+
+                                                    <span>فشل التحميل</span>
+
+                                                </button>
+
+                                            )}
+
+                                        </div>
+
+                                    </div>
+
+                                ))}
+
+                            </div>
+
+                        </div>
+
+                    )}
+
+                    {/* Footer Stats */}
+
+                    <footer className="mt-12 text-center text-gray-300">
+
+                        <p>تم تحميل {files.filter(f => f.status === 'completed').length} ملفات حتى الآن</p>
+
+                        <p className="text-sm mt-2">الحد الأقصى لحجم الملف: 50 GB | دعم متعدد الأجزاء</p>
+
+                    </footer>
+
+                </div>
+
+            );
+
+        }
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+
+    </script>
+
+    <!-- Upload Handler Script -->
+
+    <?php
+
+    // upload.php - This is the server-side script that handles file uploads
+
+    
+
+    header('Content-Type: application/json');
+
+    
+
+    $uploadDir = __DIR__ . '/uploads/';
+
+    if (!file_exists($uploadDir)) {
+
+        mkdir($uploadDir, 0777, true);
+
+    }
+
+    
+
+    $fileName = $_POST['fileName'] ?? '';
+
+    $chunkIndex = (int)$_POST['chunkIndex'] ?? 0;
+
+    $totalChunks = (int)$_POST['totalChunks'] ?? 1;
+
+    $fileChunk = $_FILES['fileChunk']['tmp_name'] ?? null;
+
+    
+
+    if (!$fileName || !$fileChunk) {
+
+        echo json_encode(['success' => false, 'message' => 'Missing required parameters']);
+
+        exit;
+
+    }
+
+    
+
+    // Create temporary directory for chunks
+
+    $tempDir = $uploadDir . 'temp_' . uniqid();
+
+    if (!file_exists($tempDir)) {
+
+        mkdir($tempDir, 0777, true);
+
+    }
+
+    
+
+    // Save chunk
+
+    $chunkPath = $tempDir . '/' . $chunkIndex;
+
+    if (move_uploaded_file($fileChunk, $chunkPath)) {
+
+        // Check if all chunks are received
+
+        $receivedChunks = glob($tempDir . '/*');
+
+        if (count($receivedChunks) === $totalChunks) {
+
+            // Combine all chunks into final file
+
+            $finalFilePath = $uploadDir . $fileName;
+
+            $out = fopen($finalFilePath, 'wb');
+
+            
+
+            for ($i = 0; $i < $totalChunks; $i++) {
+
+                $chunk = $tempDir . '/' . $i;
+
+                $in = fopen($chunk, 'rb');
+
+                stream_copy_to_stream($in, $out);
+
+                fclose($in);
+
+                unlink($chunk);
+
+            }
+
+            
+
+            fclose($out);
+
+            rmdir($tempDir);
+
+            
+
+            echo json_encode([
+
+                'success' => true, 
+
+                'message' => 'File uploaded successfully',
+
+                'filePath' => $finalFilePath
+
+            ]);
+
+        } else {
+
+            echo json_encode([
+
+                'success' => true, 
+
+                'message' => 'Chunk received',
+
+                'receivedChunks' => count($receivedChunks),
+
+                'totalChunks' => $totalChunks
+
+            ]);
+
+        }
+
+    } else {
+
+        echo json_encode(['success' => false, 'message' => 'Failed to move uploaded file']);
+
+    }
+
+    ?>
+
+</body>
+
+</html>
